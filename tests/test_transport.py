@@ -26,8 +26,7 @@ def test_requests_stream_and_share_one_prompt_cache_key(tmp_path):
     keys = {r["prompt_cache_key"] for r in srv.requests}
     assert all(r["stream"] is True for r in srv.requests)
     assert keys == {meta(h)["session_id"]} and meta(h)["auth"] == "none"
-    affinity = {{k.lower(): v for k, v in hd.items()}.get("session_id") for hd in srv.headers}   # names are case-insensitive
-    assert affinity == {str(uuid.UUID(meta(h)["session_id"]))}
+    assert all("session_id" not in {k.lower() for k in hd} for hd in srv.headers)
 
 
 def test_stream_off_and_cache_key_off_send_plain_requests(tmp_path):
@@ -136,7 +135,9 @@ def test_chatgpt_sign_in_forces_streaming_and_drops_rejected_fields(tmp_path, is
     finally:
         srv.close()
     req = srv.requests[0]
+    headers = {k.lower(): v for k, v in srv.headers[0].items()}
     assert srv.headers[0]["Authorization"] == "Bearer plan-token"
+    assert headers.get("session_id") == str(uuid.UUID(meta(h)["session_id"]))
     assert req["stream"] is True and req["store"] is False and "max_output_tokens" not in req
     assert meta(h)["auth"] == "chatgpt"
 
