@@ -40,6 +40,68 @@ def test_stream_off_and_cache_key_off_send_plain_requests(tmp_path):
     assert "session_id" not in {k.lower() for k in srv.headers[0]}
 
 
+@pytest.mark.parametrize("api_base, kind, cache_key, expect_header", [
+    ("https://api.openai.com/v1", "api_key", True, True),
+    ("https://API.OPENAI.COM/v1", "api_key", True, True),
+    ("https://api.openai.com/v1", "api_key", False, False),
+    ("https://gateway.example/openai/v1", "api_key", True, False),
+    ("https://api.openai.com.gateway.example/v1", "api_key", True, False),
+    ("https://my-resource.openai.azure.com/openai/v1", "api_key", True, False),
+    ("https://gateway.example/openai/v1", "chatgpt", True, True),
+    ("https://gateway.example/openai/v1", "chatgpt", False, False),
+])
+def test_session_id_header_is_scoped_to_openai_and_chatgpt(
+        tmp_path, monkeypatch, api_base, kind, cache_key, expect_header):
+    from freehand.runtime import agent as runtime, providers
+    srv = FakeResponses([[say("ok")]])
+    post = providers._post
+
+    def local_post(agent, url, *args, **kwargs):
+        assert url == api_base.rstrip("/") + "/responses"
+        return post(agent, srv.url + "/responses", *args, **kwargs)
+
+    monkeypatch.setattr(providers, "_post", local_post)
+    try:
+        h = make_session(tmp_path, api_base, prompt_cache_key=cache_key)
+        ag = runtime.Agent(h)
+        ag.start()
+        providers.Responses().send(ag, "test-token", kind)
+    finally:
+        srv.close()
+    req = srv.requests[0]
+    headers = {k.lower(): v for k, v in srv.headers[0].items()}
+    if cache_key:
+        assert req["prompt_cache_key"] == ag.meta["session_id"]
+    else:
+        assert "prompt_cache_key" not in req
+    if expect_header:
+        assert headers.get("session_id") == str(uuid.UUID(ag.meta["session_id"]))
+    else:
+        assert "session_id" not in headers
+
+
+def test_responses_gateway_rejecting_underscore_headers_still_gets_cache_key(tmp_path, monkeypatch):
+    srv = FakeResponses([[say("ok")]])
+    handler_class = srv.httpd.RequestHandlerClass
+    original_post = handler_class.do_POST
+
+    def reject_underscores(handler):
+        if any("_" in name for name in handler.headers):
+            handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
+            send_json(handler, 400, {"error": {"message": "Bad Request"}})
+        else:
+            original_post(handler)
+
+    monkeypatch.setattr(handler_class, "do_POST", reject_underscores)
+    try:
+        h = make_session(tmp_path, srv.url)
+        assert load_runtime(h).Agent(h).run() == 0
+    finally:
+        srv.close()
+    assert srv.requests[0]["prompt_cache_key"] == meta(h)["session_id"]
+    assert all("_" not in name for name in srv.headers[0])
+
+
 def test_usage_limit_stops_without_retrying(tmp_path):
     hits = []
 
